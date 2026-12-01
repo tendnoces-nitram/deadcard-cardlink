@@ -85,22 +85,33 @@ static bool      g_have_host = false;
 static bool      g_pair_mode = false;
 static volatile bool g_need_save = false;  // set in the WiFi task, written to NVS from loop()
 static uint32_t  g_pair_until = 0;
-static Preferences g_prefs;
-
 // WHAT IS ACTUALLY ON THE GLASS. Repaint IF AND ONLY IF what you would see is different: a redraw of identical
 // numbers is a 1-2 s flash for nothing, and a stale number that is NOT redrawn is a wrong hold.
 struct __attribute__((packed)) Shown { bool valid; uint8_t n, units, mode, flags; uint16_t range; int16_t elev, wind, wind2, eff; bool effOn; };
 static Shown g_shown = {};
+static Preferences g_prefs;
+// THE DEAD CARD'S NAME (its serial), shown as PAIRED TO <name>. It arrives in the pairing ACK; a unit paired before
+// this existed learns it from the first card (`from`). Kept beside the address so it is there at switch-on.
+static char      g_host_name[CL4_NAME + 1] = "";
+static char      g_name_in[CL4_NAME + 1] = "";      // written in the WiFi task, taken in loop()
+static volatile bool g_name_new = false;
+static bool      g_radio_ok = false;                // the radio is up and listening: the READY line
+static void name_clean(char *dst, const char *src) {            // a 12-byte field is not always NUL terminated
+  int k = 0;
+  for (; k < CL4_NAME && src[k] >= 32 && src[k] <= 126; k++) dst[k] = src[k];
+  dst[k] = 0;
+}
 
 static void host_load() {
   g_prefs.begin("cardlink", true);
   if (g_prefs.getBytesLength("host") == 6) { g_prefs.getBytes("host", g_host, 6); g_have_host = true; }
+  { char nm[CL4_NAME + 1] = ""; g_prefs.getString("hname", nm, sizeof(nm)); name_clean(g_host_name, nm); }
   g_prefs.end();
 }
 static void host_save() { g_prefs.begin("cardlink", false); g_prefs.putBytes("host", g_host, 6); g_prefs.end(); }
 static void host_forget() {
-  g_have_host = false; memset(g_host, 0, 6); g_have = false;
-  g_prefs.begin("cardlink", false); g_prefs.remove("host"); g_prefs.end();
+  g_have_host = false; memset(g_host, 0, 6); g_have = false; g_host_name[0] = 0;
+  g_prefs.begin("cardlink", false); g_prefs.remove("host"); g_prefs.remove("hname"); g_prefs.end();
 }
 
 // ---- Sleep follows the DEAD Card.
@@ -136,10 +147,12 @@ static void on_rx(const esp_now_recv_info_t *info, const uint8_t *data, int len)
 
   // An OFFER only arrives while the DEAD Card's pairing window is open. Answer it when the shooter put THIS unit
   // in pairing too, or when it has never been paired (a new unit shows up in the list with no button press).
-  // A paired unit never answers on its own: it must not offer itself to a neighbour's DEAD Card mid-match.
+  // A paired unit never offers itself to ANOTHER DEAD Card on its own (a neighbour's, mid-match) - but it ALWAYS
+  // answers the DEAD Card it already belongs to. Otherwise, when the card forgot the display, the display still
+  // held the card, and neither could find the other again without the pairing hold.
   if (h.kind == CL4_PAIR_OFFER) {
     if (len != (int)sizeof(Cl4Pair)) return;
-    if (!g_pair_mode && g_have_host) return;
+    if (!g_pair_mode && g_have_host && memcmp(info->src_addr, g_host, 6) != 0) return;   // our OWN card is always answered
     if (!esp_now_is_peer_exist(info->src_addr)) {
       esp_now_peer_info_t peer; memset(&peer, 0, sizeof(peer));
       memcpy(peer.peer_addr, info->src_addr, 6); peer.channel = 0; peer.encrypt = false;
@@ -154,7 +167,8 @@ static void on_rx(const esp_now_recv_info_t *info, const uint8_t *data, int len)
   // ADOPTED: the shooter tapped us on the DEAD Card. Only accepted while we were asking.
   if (h.kind == CL4_PAIR_ACK) {
     if (len != (int)sizeof(Cl4Pair)) return;
-    if (!g_pair_mode && g_have_host) return;
+    if (!g_pair_mode && g_have_host && memcmp(info->src_addr, g_host, 6) != 0) return;   // our OWN card is always answered
+    { Cl4Pair a; memcpy(&a, data, sizeof(a)); name_clean(g_name_in, a.name); g_name_new = true; }
     memcpy(g_host, info->src_addr, 6); g_have_host = true; g_need_save = true;
     g_pair_mode = false; g_dirty = true; g_full = true;
     g_net_ref = millis(); g_awake_until = g_net_ref + LINK_DEAD_MS;
@@ -169,6 +183,7 @@ static void on_rx(const esp_now_recv_info_t *info, const uint8_t *data, int len)
   if (h.kind != CL4_CARD || len != (int)sizeof(Cl4Card)) return;
   Cl4Card c; memcpy(&c, data, sizeof(c));
   if (c.n > CL4_MAXT) return;
+  if (!g_host_name[0] && !g_name_new) { name_clean(g_name_in, c.from); g_name_new = (g_name_in[0] != 0); }   // paired before names were kept
   const bool changes = card_changes_display(c);
   g_card = c; g_have = true; g_last_rx = millis();
   g_away = false; g_net_ref = g_last_rx;
@@ -251,8 +266,17 @@ static void render() {
     return;
   }
   if (!g_have) {
-    text_center(&FreeMonoBold12pt7b, "WAITING FOR", 92);
-    text_center(&FreeMonoBold12pt7b, "DEAD CARD", 120);
+    // SWITCHED ON AND NO CARD YET: PAIRED TO <name>, then READY once the radio is up and listening for that
+    // DEAD Card, so the shooter can see at switch-on that the display is ready.
+    text_center(&FreeMonoBold12pt7b, "PAIRED TO", 44);
+    { const char *nm = g_host_name[0] ? g_host_name : "DEAD CARD";
+      text_center(mono_width(&FreeMonoBold18pt7b, 1, nm) <= 190 ? &FreeMonoBold18pt7b : &FreeMonoBold12pt7b, nm, 88); }
+    if (g_radio_ok) {
+      display.fillRect(0, 122, 200, 62, GxEPD_BLACK);
+      display.setTextColor(GxEPD_WHITE);
+      text_center(&FreeMonoBold24pt7b, "READY", 166);
+      display.setTextColor(GxEPD_BLACK);
+    }
     return;
   }
   if (g_card.n == 0) {
@@ -349,6 +373,7 @@ void setup() {
   { esp_now_peer_info_t peer; memset(&peer, 0, sizeof(peer));
     memcpy(peer.peer_addr, BCAST, 6); peer.channel = 0; peer.encrypt = false;
     esp_now_add_peer(&peer); }
+  g_radio_ok = true; g_dirty = true;                 // listening: the READY line goes up (one partial repaint)
   uint8_t m[6]; WiFi.macAddress(m);
   Serial.printf("[relay] up. CardLink %d  FW %s  MAC %02X:%02X:%02X:%02X:%02X:%02X  paired=%d\n", CL4_VER,
                 FW_BUILD_TAG, m[0],m[1],m[2],m[3],m[4],m[5], (int)g_have_host);
@@ -414,6 +439,11 @@ void loop() {
     // TOP keys alone: nothing. The wind nudge they used to send is not part of CardLink 4.
   }
 
+  if (g_name_new) {                                                      // the DEAD Card's name, out of the WiFi task
+    g_name_new = false; memcpy(g_host_name, g_name_in, sizeof(g_host_name));
+    g_prefs.begin("cardlink", false); g_prefs.putString("hname", g_host_name); g_prefs.end();
+    if (!g_have) { g_dirty = true; }
+  }
   if (g_need_save) { g_need_save = false; host_save(); }                 // NVS write, out of the WiFi task
   if (g_pair_mode && now > g_pair_until) { g_pair_mode = false; g_dirty = true; g_full = true; }
   if (g_bye) { g_bye = false; go_sleep(); }                              // the DEAD Card switched off -> so do we
