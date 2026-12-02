@@ -166,6 +166,11 @@ Buttons:
 - Both left: sleep. The same squeeze wakes it.
 
 A Watchy that has never been paired appears in the DEAD Card's CONNECTIONS list by itself while pairing is open.
+A paired Watchy also answers the DEAD Card it already belongs to, so if the card forgets it, pairing it again
+needs nothing pressed on the Watchy.
+
+Switched on and paired, before any card has arrived, it reads **PAIRED TO** the DEAD Card's name, then **READY**
+once its radio is listening.
 
 To build it (Arduino IDE or arduino-cli):
 
