@@ -181,6 +181,41 @@ To build it (Arduino IDE or arduino-cli):
 
 A sleeping Watchy is not visible on USB. Wake it (both left buttons) right before you upload.
 
+## A working example: XTEINK X3
+
+`examples/x3_cardlink` is a complete display for an XTEINK X3 (ESP32-C3, e-ink). It has been run against a DEAD
+Card on DEAD OS 1.2.5. It replaces the X3's stock firmware.
+
+What it shows: the whole stage card, six targets a page, with range, elevation and wind for each, and the wind
+call on top. A mover shows two holds. `--` where the card has no wind. It can be paired with two DEAD Cards and
+shows the card whose contents changed most recently.
+
+Keys (the X3 has no touch):
+
+- Hold LINK 2 seconds on the main screen: pair (a 30 second window)
+- Any face key: next page
+- Hold CONNECT 0.8 seconds: clear the card; from the cleared screen, open SETTINGS; in settings, back
+- POWER: off
+
+To pair: hold LINK on the X3, then on the DEAD Card open SETTINGS > CONNECTIONS and start pairing, and tap the X3
+in the list. The X3 reads **READY** and **PAIRED TO** the DEAD Card's name.
+
+To build it with arduino-cli, from `examples/x3_cardlink`:
+
+```
+arduino-cli compile --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,FlashMode=dio,FlashFreq=40" --libraries libraries --build-property "compiler.cpp.extra_flags=-DFREEINK_DEVICE_X3=1" --build-property "compiler.c.extra_flags=-DFREEINK_DEVICE_X3=1" .
+arduino-cli upload -p <port> --fqbn "esp32:esp32:esp32c3:CDCOnBoot=cdc,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,FlashMode=dio,FlashFreq=40" .
+```
+
+- Board package: esp32 by Espressif, version 3.x (built with 3.3.10)
+- Keep `FlashMode=dio,FlashFreq=40` and `-DFREEINK_DEVICE_X3=1`. Without them the X3 boot-loops.
+- The screen and key libraries it needs are in `examples/x3_cardlink/libraries` (FreeInk, MIT licence).
+- One library to install yourself: Adafruit GFX Library (`arduino-cli lib install "Adafruit GFX Library"`).
+- An X3 is only visible on USB while it is awake. Press a key right before you upload. A first upload to a
+  new X3 often fails once; run it again.
+- After the upload, switch the X3 fully off and on.
+- Do not open a serial monitor on the X3. The sketch prints nothing, and opening the port restarts it.
+
 ## Limits to know about
 
 - The link is not encrypted and not authenticated. Anyone in radio range can read a card, and a device could
